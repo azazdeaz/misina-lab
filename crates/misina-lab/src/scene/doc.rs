@@ -490,7 +490,20 @@ mod tests {
 
     #[test]
     fn a_document_round_trips_through_json() {
-        let json = serde_json::to_string(&doc()).unwrap();
+        // Painted, as `doc()` is not, so the images make the trip too.
+        let mut painted = doc();
+        painted.images = ["Leaf_2_color", "Leaf_2_normal"]
+            .map(|name| ImageEntry {
+                name: name.into(),
+                png: "iVBORw0KGgo=".into(),
+                repeat: [true, false],
+            })
+            .into();
+        let leaf = &mut painted.parts[0];
+        leaf.uvs = Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        leaf.color_map = Some("Leaf_2_color".into());
+        leaf.normal_map = Some("Leaf_2_normal".into());
+        let json = serde_json::to_string(&painted).unwrap();
         let back: SceneDoc = serde_json::from_str(&json).unwrap();
 
         assert_eq!(back.format, FORMAT);
@@ -508,6 +521,10 @@ mod tests {
             })
         );
         assert_eq!(back.root.children[2].cable, doc().root.children[2].cable);
+        assert_eq!(back.images, painted.images);
+        assert_eq!(back.parts[0].uvs, painted.parts[0].uvs);
+        assert_eq!(back.parts[0].color_map.as_deref(), Some("Leaf_2_color"));
+        assert_eq!(back.parts[0].normal_map.as_deref(), Some("Leaf_2_normal"));
     }
 
     /// At tens of thousands of prims the defaults are most of the bytes, so

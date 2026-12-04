@@ -677,24 +677,36 @@ impl Library<'_> {
     /// where it cannot. A second call replaces both images, and a part this
     /// library did not register is left alone.
     ///
-    /// A colour map is the part's whole colour. One on a mesh that is also
-    /// coloured per point would draw as the two multiplied in the viewer and
-    /// as the map alone in the export.
+    /// A colour map is the part's whole colour, so a mesh coloured per point
+    /// loses those colours, with a warning. Bevy would draw the two
+    /// multiplied, and the export, which has nothing to multiply them with,
+    /// the map alone.
+    ///
+    /// # Panics
+    ///
+    /// If an image in `maps` has no texels, or not `width * height` of them.
     pub fn paint(&mut self, part: &Geometry, maps: Maps) {
         let Some(entry) = self.prototypes.get_mut(&part.reference.0) else {
             return;
         };
         entry.color_map = (maps.color).map(|pixels| self.images.add(maps::image(&pixels, true)));
         entry.normal_map = (maps.normal).map(|pixels| self.images.add(maps::image(&pixels, false)));
-        if entry.normal_map.is_some()
-            && let Some(mut mesh) = self.meshes.get_mut(&entry.mesh)
-            && let Err(error) = mesh.generate_tangents()
-        {
+        if let Some(mut mesh) = self.meshes.get_mut(&entry.mesh) {
+            if entry.color_map.is_some() && mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR).is_some() {
+                warn!(
+                    "part `{}` drops its colours per point for its colour map",
+                    part.reference.0
+                );
+            }
             // A normal map is read in the frame of the mesh's tangents.
-            warn!(
-                "part `{}` cannot draw its normal map: {error}",
-                part.reference.0
-            );
+            if entry.normal_map.is_some()
+                && let Err(error) = mesh.generate_tangents()
+            {
+                warn!(
+                    "part `{}` cannot draw its normal map: {error}",
+                    part.reference.0
+                );
+            }
         }
         if let Some(mut material) = self.materials.get_mut(&part.material.0) {
             *material = entry.material();
@@ -803,7 +815,8 @@ mod tests {
     }
 
     /// A painted part draws its maps: the colour map as its whole colour,
-    /// and the normal map in the frame of the tangents its mesh is given.
+    /// in place of the colours per point its mesh had, and the normal map
+    /// in the frame of the tangents its mesh is given.
     #[test]
     fn a_painted_part_draws_its_maps() {
         use bevy::ecs::system::RunSystemOnce;
@@ -818,7 +831,9 @@ mod tests {
                 thickness: 0.0,
                 double_sided: false,
             };
-            let part = library.part("Box", 0, Rectangle::new(1.0, 1.0).into(), surface);
+            let mesh = Mesh::from(Rectangle::new(1.0, 1.0))
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0, 0.0, 0.0, 1.0]; 4]);
+            let part = library.part("Box", 0, mesh, surface);
             let pixels = Pixels {
                 width: 1,
                 height: 1,
@@ -842,6 +857,7 @@ mod tests {
         assert_eq!(material.base_color, Color::linear_rgb(1.0, 1.0, 1.0));
         let mesh = world.resource::<Assets<Mesh>>().get(&part.mesh.0).unwrap();
         assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
         let entry = world
             .resource::<Prototypes>()
             .get(&part.reference.0)

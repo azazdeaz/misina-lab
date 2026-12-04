@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import pathlib
+from collections.abc import Callable
 
 import pytest
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdSkel, Vt
@@ -373,10 +374,9 @@ def test_a_part_with_maps_reads_them_through_its_preview_surface(
 def test_st_is_the_documents_uvs_with_v_flipped(doc: dict, stage: Usd.Stage):
     """The document's v runs down an image from its top-left corner and USD's
     t up it, on every part with `uvs`, mapped or not."""
-    for name in ("Leaf_1", "Mapped_0"):
-        uvs = next(p["uvs"] for p in doc["parts"] if p["name"] == name)
-        st = UsdGeom.PrimvarsAPI(part_mesh(stage, name)).GetPrimvar("st").Get()
-        assert [tuple(c) for c in st] == [(u, 1.0 - v) for u, v in uvs], name
+    for part in (p for p in doc["parts"] if "uvs" in p):
+        st = UsdGeom.PrimvarsAPI(part_mesh(stage, part["name"])).GetPrimvar("st").Get()
+        assert [tuple(c) for c in st] == [(u, 1.0 - v) for u, v in part["uvs"]], part["name"]
 
 
 def test_a_part_with_only_a_normal_map_keeps_its_constant_colour(stage: Usd.Stage):
@@ -403,12 +403,35 @@ def test_a_colour_map_takes_the_place_of_colours_per_point(doc: dict, tmp_path: 
     assert primvar.GetInterpolation() == UsdGeom.Tokens.vertex
 
 
-def test_a_map_naming_an_image_the_document_lacks_is_refused(doc: dict, tmp_path: pathlib.Path):
-    """A hand-edited document fails loudly rather than drawing untextured, and
-    before anything is written, so the build can be run again at its path."""
+def _name_a_missing_image(doc: dict) -> None:
+    next(p for p in doc["parts"] if p["name"] == "Bumped_0")["normal_map"] = "Missing"
+
+
+def _break_an_image(doc: dict) -> None:
+    doc["images"][0]["png"] = "not base64"
+
+
+def _name_an_unknown_up_axis(doc: dict) -> None:
+    doc["up_axis"] = "Q"
+
+
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        (_name_a_missing_image, "Bumped_0.*'Missing'"),
+        (_break_an_image, "base64"),
+        (_name_an_unknown_up_axis, "up axis 'Q'"),
+    ],
+)
+def test_a_broken_document_is_refused_before_the_stage_is_written(
+    doc: dict, tmp_path: pathlib.Path, damage: Callable[[dict], None], error: str
+):
+    """A hand-edited document fails loudly, rather than drawing untextured or
+    on its side, and leaves no stage file, so the build can be run again at
+    its path."""
     broken = copy.deepcopy(doc)
-    next(p for p in broken["parts"] if p["name"] == "Bumped_0")["normal_map"] = "Missing"
-    with pytest.raises(ValueError, match="Bumped_0.*'Missing'"):
+    damage(broken)
+    with pytest.raises(ValueError, match=error):
         build_stage(broken, str(tmp_path / "broken.usda"))
     assert not list(tmp_path.iterdir())
 

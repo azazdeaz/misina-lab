@@ -57,9 +57,12 @@ read through: the element makes both.
 [export.md](export.md#images-on-a-part) says how a material reads them and
 how they reach the stage.
 
-`MeshData::to_mesh` gives a Bevy `Mesh` with no texture coordinates, so the
-element inserts them as `Mesh::ATTRIBUTE_UV_0`, one (u, v) per point,
-before it registers the mesh with `Library::part`. `Library::paint` then
+[`MeshData::to_mesh`](https://docs.rs/misina-lab/latest/misina_lab/geometry/mesh/struct.MeshData.html#method.to_mesh)
+gives a Bevy `Mesh` with no texture coordinates, so the element inserts
+them as [`Mesh::ATTRIBUTE_UV_0`](https://docs.rs/bevy/latest/bevy/mesh/struct.Mesh.html#associatedconstant.ATTRIBUTE_UV_0), one (u, v) per point, before
+it registers the mesh with
+[`Library::part`](https://docs.rs/misina-lab/latest/misina_lab/scene/struct.Library.html#method.part).
+`Library::paint` then
 gives the part a `scene::Maps`: a colour map, a normal map, or both. Each
 is a `scene::Pixels`, which has a `width`, a `height`, its texels (the
 image's pixels) in `rgb`, row by row from the top, 8 bits a channel, and

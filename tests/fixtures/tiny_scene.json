@@ -5,12 +5,12 @@
   "namespace": "vinery_lab",
   "images": [
     {
-      "name": "Mapped_color",
+      "name": "Mapped_0_color",
       "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4oSEHAALKAQ+5c71gAAAAAElFTkSuQmCC",
       "repeat": [true, false]
     },
     {
-      "name": "Mapped_normal",
+      "name": "Bumped_0_normal",
       "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaPgPAAODAgAApfuJAAAAAElFTkSuQmCC",
       "repeat": [false, true]
     }
@@ -24,7 +24,7 @@
       "display_color": [0.3, 0.3, 0.3],
       "roughness": 0.6,
       "reflectance": 0.5,
-      "normal_map": "Mapped_normal"
+      "normal_map": "Bumped_0_normal"
     },
     {
       "name": "Leaf_1",
@@ -45,8 +45,8 @@
       "display_color": [0.6, 0.2, 0.2],
       "roughness": 0.4,
       "reflectance": 0.5,
-      "color_map": "Mapped_color",
-      "normal_map": "Mapped_normal"
+      "color_map": "Mapped_0_color",
+      "normal_map": "Bumped_0_normal"
     },
     {
       "name": "ShootSkin_0",

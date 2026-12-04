@@ -144,7 +144,7 @@ u runs from its left edge to its right, and v from its top edge to its
 bottom. Past an edge, an image that repeats along that axis starts again
 from the other side, like tiles, and one that does not carries its edge
 texels on outward. The mesh carries the coordinates as Bevy's
-`Mesh::ATTRIBUTE_UV_0`. [mesh-builders.md](mesh-builders.md#images-on-a-mesh)
+[`Mesh::ATTRIBUTE_UV_0`](https://docs.rs/bevy/latest/bevy/mesh/struct.Mesh.html#associatedconstant.ATTRIBUTE_UV_0). [mesh-builders.md](mesh-builders.md#images-on-a-mesh)
 says how an element gives a mesh its coordinates and a part its images.
 
 The viewer draws a painted part with its images. The document carries each
@@ -152,10 +152,10 @@ image once, in its `images`, as a PNG file written out in base64, and the
 part names the ones it reads as `color_map` and `normal_map`. Its texture
 coordinates are its `uvs`. The colour map replaces the part's
 colour in its material. The part still records that colour, for a consumer
-that reads no images. Give a painted part one colour, not a colour per
-point: the viewer would multiply the two, while the stage uses the map
-alone. The export fails on a painted part whose mesh has no texture
-coordinates.
+that reads no images. A colour map also replaces a mesh's colours per
+point, which painting removes: the viewer would multiply the two, and the
+stage has no way to. The export fails on a painted part whose mesh has no
+texture coordinates.
 
 When the stage is built ([The builder](#the-builder)), the images are
 written to a folder named `textures` beside it, each named by a hash of
@@ -164,7 +164,8 @@ its `textures` folder move together, and stages built into one folder
 share the files of the images they have in common. USD calls its texture
 coordinates `st` and counts t up from the bottom of an image, so the
 builder writes each `uvs` pair (u, v) as the `st` pair (u, 1 - v). A
-painted part is shaded with a `UsdPreviewSurface`, the plain material
+painted part is shaded with a
+[`UsdPreviewSurface`](https://openusd.org/release/spec_usdpreviewsurface.html), the plain material
 every USD renderer reads, which has no translucency: a translucent part
 given images draws opaque.
 

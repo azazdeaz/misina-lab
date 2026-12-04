@@ -415,6 +415,9 @@ def build_stage(doc: Mapping[str, Any], path: str) -> Usd.Stage:
 
     # Before anything is written: a stage file left behind would refuse the
     # next build at its path.
+    up_axis = doc.get("up_axis", "Z")
+    if up_axis not in _UP_AXIS_TOKENS:
+        raise ValueError(f"unknown up axis {up_axis!r}")
     carried = {image["name"] for image in doc.get("images", ())}
     for part in doc.get("parts", ()):
         for image in filter(None, (part.get(key) for key in _MAPS)):
@@ -426,8 +429,10 @@ def build_stage(doc: Mapping[str, Any], path: str) -> Usd.Stage:
     root = f"/{doc['root']['name']}"
     library = f"{root}/{PARTS}"
 
-    stage = Usd.Stage.CreateNew(path)
+    # Before the stage file too, for the same reason. An image written
+    # already is named by its bytes, so it is the one the next build writes.
     images = _write_images(doc.get("images", ()), pathlib.Path(path).parent)
+    stage = Usd.Stage.CreateNew(path)
     _author_stage_metadata(stage, doc)
     _author_parts(stage, library, doc.get("parts", ()), images)
 
@@ -441,10 +446,7 @@ def build_stage(doc: Mapping[str, Any], path: str) -> Usd.Stage:
 
 
 def _author_stage_metadata(stage: Usd.Stage, doc: Mapping[str, Any]) -> None:
-    up_axis = doc.get("up_axis", "Z")
-    if up_axis not in _UP_AXIS_TOKENS:
-        raise ValueError(f"unknown up axis {up_axis!r}")
-    UsdGeom.SetStageUpAxis(stage, _UP_AXIS_TOKENS[up_axis])
+    UsdGeom.SetStageUpAxis(stage, _UP_AXIS_TOKENS[doc.get("up_axis", "Z")])
     UsdGeom.SetStageMetersPerUnit(stage, float(doc.get("meters_per_unit", 1.0)))
 
 
