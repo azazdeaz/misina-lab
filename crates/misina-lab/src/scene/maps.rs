@@ -56,14 +56,14 @@ pub(super) fn image(pixels: &Pixels, srgb: bool) -> Image {
     // A copy averages light, not the numbers stored: colours are decoded
     // first, as the renderer decodes them, or a speckled image's copies
     // come out darker than it.
-    let decode = |value: u8| {
+    let decode: [f32; 256] = std::array::from_fn(|value| {
         let value = value as f32 / 255.0;
         if srgb {
             Srgba::gamma_function(value)
         } else {
             value
         }
-    };
+    });
     let encode = |value: f32| {
         let value = if srgb {
             Srgba::gamma_function_inverse(value)
@@ -75,29 +75,30 @@ pub(super) fn image(pixels: &Pixels, srgb: bool) -> Image {
     let mut data: Vec<u8> = (pixels.rgb.iter())
         .flat_map(|&[r, g, b]| [r, g, b, 255])
         .collect();
-    let mut texels: Vec<[f32; 3]> = pixels.rgb.iter().map(|texel| texel.map(decode)).collect();
-    let mut levels = 1;
+    // Each copy is made from the bytes of the one before, so no level is
+    // ever held as floats.
+    let (mut level, mut levels) = (0, 1);
     while width > 1 || height > 1 {
         let (half_width, half_height) = ((width / 2).max(1), (height / 2).max(1));
-        let copy: Vec<[f32; 3]> = (0..half_width * half_height)
-            .map(|n| {
+        let from = &data[level..];
+        let copy: Vec<u8> = (0..half_width * half_height)
+            .flat_map(|n| {
                 let mut mean = [0.0; 3];
                 for (row, down) in footprint(n / half_width, height, half_height) {
                     for (column, across) in footprint(n % half_width, width, half_width) {
-                        let texel = texels[row * width + column];
-                        for (sum, value) in mean.iter_mut().zip(texel) {
-                            *sum += down * across * value;
+                        let texel = &from[(row * width + column) * 4..][..3];
+                        for (sum, &value) in mean.iter_mut().zip(texel) {
+                            *sum += down * across * decode[value as usize];
                         }
                     }
                 }
-                mean
+                let [r, g, b] = mean.map(encode);
+                [r, g, b, 255]
             })
             .collect();
-        data.extend(copy.iter().flat_map(|texel| {
-            let [r, g, b] = texel.map(encode);
-            [r, g, b, 255]
-        }));
-        (texels, width, height) = (copy, half_width, half_height);
+        level = data.len();
+        data.extend(copy);
+        (width, height) = (half_width, half_height);
         levels += 1;
     }
 

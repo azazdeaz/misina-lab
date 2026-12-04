@@ -408,7 +408,7 @@ def _name_a_missing_image(doc: dict) -> None:
 
 
 def _break_an_image(doc: dict) -> None:
-    doc["images"][0]["png"] = "not base64"
+    doc["images"][0]["png"] = "@@@@"
 
 
 def _name_an_unknown_up_axis(doc: dict) -> None:
@@ -419,7 +419,7 @@ def _name_an_unknown_up_axis(doc: dict) -> None:
     ("damage", "error"),
     [
         (_name_a_missing_image, "Bumped_0.*'Missing'"),
-        (_break_an_image, "base64"),
+        (_break_an_image, "image 'Mapped_0_color' is not base64"),
         (_name_an_unknown_up_axis, "up axis 'Q'"),
     ],
 )

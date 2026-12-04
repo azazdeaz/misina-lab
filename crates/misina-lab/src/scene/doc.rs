@@ -495,7 +495,8 @@ mod tests {
         painted.images = ["Leaf_2_color", "Leaf_2_normal"]
             .map(|name| ImageEntry {
                 name: name.into(),
-                png: "iVBORw0KGgo=".into(),
+                png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4oSEHAALKAQ+5c71gAAAAAElFTkSuQmCC"
+                    .into(),
                 repeat: [true, false],
             })
             .into();

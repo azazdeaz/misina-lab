@@ -678,9 +678,10 @@ impl Library<'_> {
     /// library did not register is left alone.
     ///
     /// A colour map is the part's whole colour, so a mesh coloured per point
-    /// loses those colours, with a warning. Bevy would draw the two
-    /// multiplied, and the export, which has nothing to multiply them with,
-    /// the map alone.
+    /// loses those colours for good, with a warning, and a later call
+    /// without a colour map leaves the part one colour. Bevy would draw the
+    /// two multiplied, and the export, which has nothing to multiply them
+    /// with, the map alone.
     ///
     /// # Panics
     ///

@@ -240,6 +240,7 @@ The prim tree is authored through ``Sdf``, not the ``Usd`` stage API
 from __future__ import annotations
 
 import base64
+import binascii
 import functools
 import hashlib
 import math
@@ -394,8 +395,9 @@ def build_usd(doc: Mapping[str, Any], path: str) -> None:
         path: Where to write the stage. Must not already exist.
 
     Raises:
-        ValueError: If the document's format version is not understood, or a
-            part names an image the document does not carry.
+        ValueError: If the document's format version or up axis is not
+            understood, a part names an image the document does not carry,
+            or an image is not base64.
     """
     stage = build_stage(doc, path)
     stage.GetRootLayer().Save()
@@ -463,7 +465,12 @@ def _write_images(
     folder = directory / TEXTURES
     textures = {}
     for image in images:
-        png = base64.b64decode(image["png"])
+        # Strict: the lenient decoder drops what is not base64, and a broken
+        # image would come out an empty file.
+        try:
+            png = base64.b64decode(image["png"], validate=True)
+        except binascii.Error as error:
+            raise ValueError(f"image {image['name']!r} is not base64") from error
         name = f"{hashlib.sha256(png).hexdigest()[:16]}.png"
         if not (folder / name).exists():
             folder.mkdir(parents=True, exist_ok=True)
