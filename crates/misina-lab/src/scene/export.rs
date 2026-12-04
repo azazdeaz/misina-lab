@@ -10,10 +10,10 @@ use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::doc::{self, Capsule, FORMAT, Node, PartEntry, SceneDoc, Xform};
+use super::doc::{self, Capsule, FORMAT, ImageEntry, Node, PartEntry, SceneDoc, Xform};
 use super::{
     ATTRIBUTE_ALONG, Cable, Collider, Part, Prototypes, Skin, UsdAttributes, UsdReference, UsdRoot,
-    UsdType,
+    UsdType, maps,
 };
 
 /// The scene's coordinate convention. Authored natively rather than corrected
@@ -30,7 +30,7 @@ const METERS_PER_UNIT: f64 = 1.0;
 /// exclusive context — the headless generator after its single `update()`, and
 /// the viewer's save key.
 pub fn scene_doc(world: &mut World) -> anyhow::Result<SceneDoc> {
-    let parts = part_entries(world)?;
+    let (parts, images) = part_entries(world)?;
     let unique: HashSet<&str> = parts
         .iter()
         .filter(|part| part.collision.is_some() || part.along.is_some())
@@ -46,6 +46,7 @@ pub fn scene_doc(world: &mut World) -> anyhow::Result<SceneDoc> {
         up_axis: UP_AXIS.to_string(),
         meters_per_unit: METERS_PER_UNIT,
         namespace: namespace.to_string(),
+        images,
         parts,
         root: root_node,
     })
@@ -70,21 +71,53 @@ fn root_entity(world: &mut World) -> anyhow::Result<(Entity, &'static str)> {
 
 // ─── The mesh library ───────────────────────────────────────────────
 
-fn part_entries(world: &World) -> anyhow::Result<Vec<PartEntry>> {
+/// The library's parts, and the images their materials read, each once
+/// however many parts read it.
+fn part_entries(world: &World) -> anyhow::Result<(Vec<PartEntry>, Vec<ImageEntry>)> {
     let prototypes = world.resource::<Prototypes>();
     let meshes = world.resource::<Assets<Mesh>>();
+    let stored = world.get_resource::<Assets<Image>>();
+    let mut images = Vec::new();
+    let mut named: HashMap<AssetId<Image>, String> = HashMap::new();
+    // The name of the image `part` reads as its `role`, entered on first use.
+    let mut image = |part: &str, role: &str, handle: &Option<Handle<Image>>| {
+        let Some(handle) = handle else {
+            return Ok(None);
+        };
+        if let Some(name) = named.get(&handle.id()) {
+            return Ok(Some(name.clone()));
+        }
+        let pixels = stored
+            .and_then(|stored| stored.get(handle))
+            .ok_or_else(|| {
+                anyhow!("part `{part}` points at an image that is not in `Assets<Image>`")
+            })?;
+        let name = format!("{part}_{role}");
+        images.push(maps::entry(&name, pixels)?);
+        named.insert(handle.id(), name.clone());
+        anyhow::Ok(Some(name))
+    };
 
     // `Prototypes` iterates in name order, so the library — and with it the
     // whole document — comes out identical across runs without a sort.
-    prototypes
+    let parts = prototypes
         .iter()
         .map(|(name, part)| {
             let mesh = meshes.get(&part.mesh).ok_or_else(|| {
                 anyhow!("part `{name}` points at a mesh that is not in `Assets<Mesh>`")
             })?;
-            part_entry(name, mesh, part)
+            let mut entry = part_entry(name, mesh, part)?;
+            entry.color_map = image(name, "color", &part.color_map)?;
+            entry.normal_map = image(name, "normal", &part.normal_map)?;
+            if entry.uvs.is_none() && (entry.color_map.is_some() || entry.normal_map.is_some()) {
+                bail!(
+                    "part `{name}` has an image to read and no texture coordinates to read it by"
+                );
+            }
+            Ok(entry)
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+    Ok((parts, images))
 }
 
 fn part_entry(name: &str, mesh: &Mesh, part: &Part) -> anyhow::Result<PartEntry> {
@@ -157,6 +190,8 @@ fn part_entry(name: &str, mesh: &Mesh, part: &Part) -> anyhow::Result<PartEntry>
         uvs,
         display_color: part.color,
         colors,
+        color_map: None,
+        normal_map: None,
         roughness: part.roughness,
         reflectance: part.reflectance,
         translucency: part.translucency,
@@ -343,6 +378,8 @@ mod tests {
                 double_sided: true,
                 collision: None,
                 heightfield_resolution: None,
+                color_map: None,
+                normal_map: None,
             },
         )
     }
@@ -489,6 +526,58 @@ mod tests {
             colors,
             Some(vec![[0.1, 0.2, 0.3], [0.05, 0.1, 0.15], [0.0; 3]])
         );
+    }
+
+    /// `count` parts whose colour is read from one image, with texture
+    /// coordinates or without.
+    fn mapped_parts(world: &mut World, count: usize, uvs: bool) {
+        let pixels = crate::scene::Pixels {
+            width: 2,
+            height: 1,
+            rgb: vec![[255, 0, 0], [0, 0, 255]],
+            repeat: [true, false],
+        };
+        let mut images = Assets::<Image>::default();
+        let image = images.add(maps::image(&pixels, true));
+        world.insert_resource(images);
+        for index in 0..count {
+            let name = add_part(world, "Leaf", index);
+            let mut prototypes = world.resource_mut::<Prototypes>();
+            let part = prototypes.get_mut(&name).unwrap();
+            part.color_map = Some(image.clone());
+            let mesh = part.mesh.clone();
+            if uvs {
+                let mut meshes = world.resource_mut::<Assets<Mesh>>();
+                let mut mesh = meshes.get_mut(&mesh).unwrap();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_is_entered_once_and_named_after_the_first_part_that_reads_it() {
+        let mut world = world();
+        root(&mut world);
+        mapped_parts(&mut world, 2, true);
+
+        let doc = scene_doc(&mut world).unwrap();
+        let names: Vec<&str> = doc.images.iter().map(|image| image.name.as_str()).collect();
+        assert_eq!(names, ["Leaf_0_color"]);
+        assert_eq!(doc.images[0].repeat, [true, false]);
+        for part in &doc.parts {
+            assert_eq!(part.color_map.as_deref(), Some("Leaf_0_color"));
+            assert_eq!(part.normal_map, None);
+        }
+    }
+
+    #[test]
+    fn a_part_with_an_image_and_no_texture_coordinates_is_an_error() {
+        let mut world = world();
+        root(&mut world);
+        mapped_parts(&mut world, 1, false);
+
+        let err = scene_doc(&mut world).unwrap_err().to_string();
+        assert!(err.contains("no texture coordinates"), "got: {err}");
     }
 
     /// A label rides on the prim it was put on, an instanceable one included,
@@ -649,6 +738,8 @@ mod tests {
                 double_sided: false,
                 collision: None,
                 heightfield_resolution: None,
+                color_map: None,
+                normal_map: None,
             },
         );
 

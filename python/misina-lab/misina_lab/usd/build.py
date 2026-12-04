@@ -76,13 +76,44 @@ Every drawn prim binds an MDL material of its own
     volume, which is both what a backlit leaf looks like and far cheaper than
     volumetric scattering at a canopy's instance count.
 
-A part coloured per point binds a ``UsdPreviewSurface`` instead
+A part coloured per point or carrying maps binds a ``UsdPreviewSurface`` instead
     OmniPBR takes one constant diffuse colour and reads no primvar, so a part
     whose colour varies over it would draw in a single colour in Kit. Its
     material is a ``UsdPreviewSurface`` whose ``diffuseColor`` is connected to
-    a ``UsdPrimvarReader_float3`` reading ``displayColor``. That is the
-    universal ``outputs:surface``, which Kit renders as well as Storm, so the
-    one material serves every renderer and there is no fallback left to keep.
+    a ``UsdPrimvarReader_float3`` reading ``displayColor``, or, for a part
+    with a ``color_map``, to the texture reading that. That is the universal
+    ``outputs:surface``, which Kit renders as well as Storm, so the one
+    material serves every renderer and there is no fallback left to keep. It
+    has no translucency term, so a translucent part shaded this way draws
+    opaque.
+
+``st`` is the document's ``uvs`` with v flipped
+    In the document (0, 0) is an image's top-left corner and v runs down it,
+    as the viewer drawing the same mesh reads it. USD's ``t`` runs up, so
+    every part with ``uvs`` gets ``st = (u, 1 - v)``, maps or not.
+
+A part's maps are image files beside the stage, named by their content
+    ``color_map`` and ``normal_map`` name entries of the document's
+    ``images``, each a whole PNG file. Each is written once, to
+    ``textures/<first 16 hex digits of its SHA-256>.png`` beside the stage
+    file, and referenced as the relative ``./textures/<hash>.png``. A path
+    names one image for good: a stage is written under a temporary name and
+    renamed, every scene of one cache folder shares the ``textures/`` in it,
+    and Kit's texture cache keeps the pixels of a path it has loaded, so a
+    file that changed under the same path could draw stale. A file already
+    there is not written again.
+
+    Both textures read ``st`` through one ``UsdPrimvarReader_float2``, and
+    wrap per axis as the image's ``repeat`` says, clamping where it does not
+    repeat. The colour map is sRGB and is the diffuse colour in place of
+    ``displayColor`` and ``colors``, which stay authored for a consumer that
+    reads no images; the display colour is also the texture's fallback. The
+    normal map is tangent space in the OpenGL convention, green toward the
+    image's top, which is +t; it is read raw and scaled from [0, 1] onto
+    [-1, 1]. Its fallback is (0, 0, 1), which Kit, handing a fallback on
+    unscaled, shades as the surface's own normal. A part with a normal map
+    and neither ``colors`` nor a colour map takes its constant display colour
+    as the diffuse colour.
 
 A part is an ``Xform`` *wrapping* its mesh, not a bare ``Mesh``
     This is what makes ``instanceable`` do anything at all. A USD instance
@@ -208,14 +239,19 @@ The prim tree is authored through ``Sdf``, not the ``Usd`` stage API
 
 from __future__ import annotations
 
+import base64
 import functools
+import hashlib
 import math
+import os
+import pathlib
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdSkel, Vt
 
-FORMAT = 12
+FORMAT = 13
 """Document version this builder understands. See `crates/misina-lab/src/scene/doc.rs`."""
 
 PARTS = "parts"
@@ -296,7 +332,25 @@ SHADER = "Shader"
 
 PRIMVAR_READER = "Primvar"
 """Name of the `UsdPrimvarReader_float3` beside the shader of a part coloured
-per point."""
+per point and carrying no colour map."""
+
+ST_READER = "St"
+"""Name of the `UsdPrimvarReader_float2` reading `st`, which every texture of
+a part with maps reads through."""
+
+COLOR_TEXTURE = "ColorMap"
+NORMAL_TEXTURE = "NormalMap"
+"""Names of the `UsdUVTexture`s reading a part's colour map and normal map."""
+
+TEXTURES = "textures"
+"""Folder beside the stage file that the document's images are written to.
+See the module docstring."""
+
+_MAPS = ("color_map", "normal_map")
+"""The keys a part names its images under."""
+
+_Input = tuple[str, Sdf.ValueTypeName, Any]
+"""A shader input's name without ``inputs:``, its type and its value."""
 
 MDL_OPAQUE = ("OmniPBR.mdl", "OmniPBR")
 MDL_TRANSLUCENT = ("OmniSurface.mdl", "OmniSurface")
@@ -328,7 +382,8 @@ values and warns about."""
 
 
 def build_usd(doc: Mapping[str, Any], path: str) -> None:
-    """Author `doc` as a USD stage at `path`.
+    """Author `doc` as a USD stage at `path`, and its images in `TEXTURES`
+    beside it.
 
     The extension decides the format: `.usd`/`.usdc` for the binary crate form
     (about a third the bytes and roughly 4x faster for USD to parse), `.usda`
@@ -339,7 +394,8 @@ def build_usd(doc: Mapping[str, Any], path: str) -> None:
         path: Where to write the stage. Must not already exist.
 
     Raises:
-        ValueError: If the document's format version is not understood.
+        ValueError: If the document's format version is not understood, or a
+            part names an image the document does not carry.
     """
     stage = build_stage(doc, path)
     stage.GetRootLayer().Save()
@@ -350,17 +406,30 @@ def build_stage(doc: Mapping[str, Any], path: str) -> Usd.Stage:
 
     Split out so tests can inspect a stage without touching the filesystem
     twice, and so a caller composing something larger can keep authoring.
+    The document's images are written already, since the stage references
+    them where they lie.
     """
     format_version = doc.get("format")
     if format_version != FORMAT:
         raise ValueError(f"scene document is format {format_version}, this builder speaks {FORMAT}")
 
+    # Before anything is written: a stage file left behind would refuse the
+    # next build at its path.
+    carried = {image["name"] for image in doc.get("images", ())}
+    for part in doc.get("parts", ()):
+        for image in filter(None, (part.get(key) for key in _MAPS)):
+            if image not in carried:
+                raise ValueError(
+                    f"part {part['name']} names image {image!r}, which the document lacks"
+                )
+
     root = f"/{doc['root']['name']}"
     library = f"{root}/{PARTS}"
 
     stage = Usd.Stage.CreateNew(path)
+    images = _write_images(doc.get("images", ()), pathlib.Path(path).parent)
     _author_stage_metadata(stage, doc)
-    _author_parts(stage, library, doc.get("parts", ()))
+    _author_parts(stage, library, doc.get("parts", ()), images)
 
     with Sdf.ChangeBlock():
         _author_node(stage.GetRootLayer(), library, doc["namespace"], root, doc["root"])
@@ -382,14 +451,55 @@ def _author_stage_metadata(stage: Usd.Stage, doc: Mapping[str, Any]) -> None:
 # --- the parts library ----------------------------------------------
 
 
-def _author_parts(stage: Usd.Stage, library: str, parts: Iterable[Mapping[str, Any]]) -> None:
+def _write_images(
+    images: Iterable[Mapping[str, Any]], directory: pathlib.Path
+) -> dict[str, list[_Input]]:
+    """Write each of the document's images into `TEXTURES` under the stage's
+    `directory`, named by its content and skipped where that file is already
+    there, and give back, by its name, the `UsdUVTexture` inputs that read it:
+    the file by relative path, and the wraps its ``repeat`` asks for."""
+    folder = directory / TEXTURES
+    textures = {}
+    for image in images:
+        png = base64.b64decode(image["png"])
+        name = f"{hashlib.sha256(png).hexdigest()[:16]}.png"
+        if not (folder / name).exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            # Moved into place whole, so no reader ever opens a partial file.
+            # Written under a name of this thread's own and opened plainly: a
+            # `tempfile` is readable by its owner alone, and the stage beside
+            # it is not.
+            partial = folder / f"{name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                partial.write_bytes(png)
+                os.replace(partial, folder / name)
+            except BaseException:
+                partial.unlink(missing_ok=True)
+                raise
+        wrap_s, wrap_t = ("repeat" if repeat else "clamp" for repeat in image["repeat"])
+        textures[image["name"]] = [
+            ("file", Sdf.ValueTypeNames.Asset, Sdf.AssetPath(f"./{TEXTURES}/{name}")),
+            ("wrapS", Sdf.ValueTypeNames.Token, wrap_s),
+            ("wrapT", Sdf.ValueTypeNames.Token, wrap_t),
+        ]
+    return textures
+
+
+def _author_parts(
+    stage: Usd.Stage,
+    library: str,
+    parts: Iterable[Mapping[str, Any]],
+    images: Mapping[str, list[_Input]],
+) -> None:
     scope = stage.CreateClassPrim(library)
     scope.SetTypeName("Scope")
     for part in parts:
-        _author_part(stage, library, part)
+        _author_part(stage, library, part, images)
 
 
-def _author_part(stage: Usd.Stage, library: str, part: Mapping[str, Any]) -> UsdGeom.Mesh:
+def _author_part(
+    stage: Usd.Stage, library: str, part: Mapping[str, Any], images: Mapping[str, list[_Input]]
+) -> UsdGeom.Mesh:
     points = [tuple(p) for p in part["points"]]
     indices = list(part["indices"])
 
@@ -421,7 +531,8 @@ def _author_part(stage: Usd.Stage, library: str, part: Mapping[str, Any]) -> Usd
         primvar = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(
             "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex
         )
-        primvar.Set(Vt.Vec2fArray([tuple(uv) for uv in uvs]))
+        # The document's v runs down an image, USD's t up it.
+        primvar.Set(Vt.Vec2fArray([(u, 1.0 - v) for u, v in uvs]))
 
     if colors := part.get("colors"):
         color = mesh.CreateDisplayColorPrimvar(UsdGeom.Tokens.vertex)
@@ -430,9 +541,11 @@ def _author_part(stage: Usd.Stage, library: str, part: Mapping[str, Any]) -> Usd
         color = mesh.CreateDisplayColorPrimvar(UsdGeom.Tokens.constant)
         color.Set(Vt.Vec3fArray([tuple(part["display_color"])]))
 
+    maps = {key: images[part[key]] for key in _MAPS if part.get(key)}
+
     # Inside the part, so the binding composes in through every reference to it.
     UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim())
-    _author_material(stage.GetRootLayer().GetPrimAtPath(mesh.GetPath()), part)
+    _author_material(stage.GetRootLayer().GetPrimAtPath(mesh.GetPath()), part, maps)
 
     if approximation := part.get("collision"):
         # The mesh is its own collider. Authored inside the part so it composes
@@ -493,8 +606,14 @@ def _extent(
 # --- materials ------------------------------------------------------
 
 
-def _author_material(spec: Sdf.PrimSpec, surface: Mapping[str, Any]) -> None:
-    """Author an MDL material describing `surface` beneath `spec`, and bind it.
+def _author_material(
+    spec: Sdf.PrimSpec, surface: Mapping[str, Any], maps: Mapping[str, list[_Input]]
+) -> None:
+    """Author a material describing `surface` beneath `spec`, and bind it.
+
+    `maps` holds the texture inputs of its ``color_map`` and ``normal_map``,
+    by those keys, for the ones it has. A surface with neither and without
+    ``colors`` is MDL.
 
     Beneath rather than beside: a binding target outside the referenced prim
     is dropped by namespace mapping, so a material that does not travel with
@@ -504,8 +623,8 @@ def _author_material(spec: Sdf.PrimSpec, surface: Mapping[str, Any]) -> None:
     USD warns about a binding on a prim that does not apply it.
     """
     material = Sdf.PrimSpec(spec, MATERIAL, Sdf.SpecifierDef, "Material")
-    if surface.get("colors"):
-        _author_preview_surface(material, surface)
+    if surface.get("colors") or maps:
+        _author_preview_surface(material, surface, maps)
     else:
         _author_mdl_surface(material, surface)
 
@@ -536,27 +655,68 @@ def _author_mdl_surface(material: Sdf.PrimSpec, surface: Mapping[str, Any]) -> N
     terminal.connectionPathList.explicitItems = [out.path]
 
 
-def _author_preview_surface(material: Sdf.PrimSpec, surface: Mapping[str, Any]) -> None:
-    """A `UsdPreviewSurface` in `material` whose diffuse colour is the mesh's
-    per-vertex `displayColor`.
+def _author_preview_surface(
+    material: Sdf.PrimSpec, surface: Mapping[str, Any], maps: Mapping[str, list[_Input]]
+) -> None:
+    """A `UsdPreviewSurface` in `material` whose diffuse colour is its colour
+    map, else the mesh's per-vertex `displayColor`, else the constant display
+    colour, and whose normal is its normal map where it has one. See the
+    module docstring.
 
     `reflectance` becomes `ior` through the specular level's own definition:
     a reflectance `r` reflects `0.16 r^2` at normal incidence, so 0.5 is the
     4% of the default `ior` of 1.5.
     """
-    reader = Sdf.PrimSpec(material, PRIMVAR_READER, Sdf.SpecifierDef, "Shader")
-    Sdf.AttributeSpec(
-        reader, "info:id", Sdf.ValueTypeNames.Token, Sdf.VariabilityUniform
-    ).default = "UsdPrimvarReader_float3"
-    Sdf.AttributeSpec(reader, "inputs:varname", Sdf.ValueTypeNames.String).default = "displayColor"
-    result = Sdf.AttributeSpec(reader, "outputs:result", Sdf.ValueTypeNames.Float3)
-
-    shader = Sdf.PrimSpec(material, SHADER, Sdf.SpecifierDef, "Shader")
-    Sdf.AttributeSpec(
-        shader, "info:id", Sdf.ValueTypeNames.Token, Sdf.VariabilityUniform
-    ).default = "UsdPreviewSurface"
+    color = Gf.Vec3f(*(float(c) for c in surface["display_color"]))
+    shader = _shader(material, SHADER, "UsdPreviewSurface")
     diffuse = Sdf.AttributeSpec(shader, "inputs:diffuseColor", Sdf.ValueTypeNames.Color3f)
-    diffuse.connectionPathList.explicitItems = [result.path]
+    if maps:
+        reader = _shader(material, ST_READER, "UsdPrimvarReader_float2")
+        Sdf.AttributeSpec(reader, "inputs:varname", Sdf.ValueTypeNames.String).default = "st"
+        st = Sdf.AttributeSpec(reader, "outputs:result", Sdf.ValueTypeNames.Float2)
+
+    if texture := maps.get("color_map"):
+        rgb = _author_texture(
+            material,
+            COLOR_TEXTURE,
+            st,
+            [
+                *texture,
+                ("sourceColorSpace", Sdf.ValueTypeNames.Token, "sRGB"),
+                ("fallback", Sdf.ValueTypeNames.Float4, Gf.Vec4f(*color, 1.0)),
+            ],
+        )
+        diffuse.connectionPathList.explicitItems = [rgb.path]
+    elif surface.get("colors"):
+        reader = _shader(material, PRIMVAR_READER, "UsdPrimvarReader_float3")
+        Sdf.AttributeSpec(
+            reader, "inputs:varname", Sdf.ValueTypeNames.String
+        ).default = "displayColor"
+        result = Sdf.AttributeSpec(reader, "outputs:result", Sdf.ValueTypeNames.Float3)
+        diffuse.connectionPathList.explicitItems = [result.path]
+    else:
+        diffuse.default = color
+
+    if texture := maps.get("normal_map"):
+        rgb = _author_texture(
+            material,
+            NORMAL_TEXTURE,
+            st,
+            [
+                *texture,
+                ("sourceColorSpace", Sdf.ValueTypeNames.Token, "raw"),
+                # From a texel's [0, 1] onto a normal's [-1, 1].
+                ("scale", Sdf.ValueTypeNames.Float4, Gf.Vec4f(2.0, 2.0, 2.0, 1.0)),
+                ("bias", Sdf.ValueTypeNames.Float4, Gf.Vec4f(-1.0, -1.0, -1.0, 0.0)),
+                # Kit hands a texture's fallback on as it is, without the
+                # scale and bias, and takes this one for the surface's own
+                # normal: a file that is missing leaves the surface flat.
+                ("fallback", Sdf.ValueTypeNames.Float4, Gf.Vec4f(0.0, 0.0, 1.0, 1.0)),
+            ],
+        )
+        normal = Sdf.AttributeSpec(shader, "inputs:normal", Sdf.ValueTypeNames.Normal3f)
+        normal.connectionPathList.explicitItems = [rgb.path]
+
     # The square root of what it reflects at normal incidence.
     amplitude = 0.4 * float(surface["reflectance"])
     for name, value in (
@@ -570,9 +730,31 @@ def _author_preview_surface(material: Sdf.PrimSpec, surface: Mapping[str, Any]) 
     terminal.connectionPathList.explicitItems = [out.path]
 
 
+def _shader(material: Sdf.PrimSpec, name: str, shader_id: str) -> Sdf.PrimSpec:
+    """A `Shader` named `name` in `material`, implementing the node `shader_id`."""
+    shader = Sdf.PrimSpec(material, name, Sdf.SpecifierDef, "Shader")
+    Sdf.AttributeSpec(
+        shader, "info:id", Sdf.ValueTypeNames.Token, Sdf.VariabilityUniform
+    ).default = shader_id
+    return shader
+
+
+def _author_texture(
+    material: Sdf.PrimSpec, name: str, st: Sdf.AttributeSpec, inputs: Iterable[_Input]
+) -> Sdf.AttributeSpec:
+    """A `UsdUVTexture` in `material` reading `st` with `inputs`, and its
+    `outputs:rgb`."""
+    texture = _shader(material, name, "UsdUVTexture")
+    for input_name, value_type, value in inputs:
+        Sdf.AttributeSpec(texture, f"inputs:{input_name}", value_type).default = value
+    coordinates = Sdf.AttributeSpec(texture, "inputs:st", Sdf.ValueTypeNames.Float2)
+    coordinates.connectionPathList.explicitItems = [st.path]
+    return Sdf.AttributeSpec(texture, "outputs:rgb", Sdf.ValueTypeNames.Float3)
+
+
 def _mdl_shader(
     surface: Mapping[str, Any],
-) -> tuple[str, str, list[tuple[str, Sdf.ValueTypeName, Any]]]:
+) -> tuple[str, str, list[_Input]]:
     """The MDL module, sub-identifier and shader inputs for one surface.
 
     `roughness` and `reflectance` mean what they do in the document: perceptual
@@ -847,7 +1029,7 @@ def _author_cable(spec: Sdf.PrimSpec, cable: Mapping[str, Any]) -> None:
     color = Sdf.AttributeSpec(spec, "primvars:displayColor", Sdf.ValueTypeNames.Color3fArray)
     color.default = Vt.Vec3fArray([tuple(cable["display_color"])])
     color.SetInfo("interpolation", UsdGeom.Tokens.constant)
-    _author_material(spec, cable)
+    _author_material(spec, cable, {})
 
     # Uniform, as `UsdGeom.BasisCurves` declares them. Only a linear,
     # non-periodic curve imports as a cable; anything else is skipped. The

@@ -1,9 +1,31 @@
 {
-  "format": 12,
+  "format": 13,
   "up_axis": "Z",
   "meters_per_unit": 1.0,
   "namespace": "vinery_lab",
+  "images": [
+    {
+      "name": "Mapped_color",
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4oSEHAALKAQ+5c71gAAAAAElFTkSuQmCC",
+      "repeat": [true, false]
+    },
+    {
+      "name": "Mapped_normal",
+      "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaPgPAAODAgAApfuJAAAAAElFTkSuQmCC",
+      "repeat": [false, true]
+    }
+  ],
   "parts": [
+    {
+      "name": "Bumped_0",
+      "points": [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]],
+      "indices": [0, 1, 2],
+      "uvs": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+      "display_color": [0.3, 0.3, 0.3],
+      "roughness": 0.6,
+      "reflectance": 0.5,
+      "normal_map": "Mapped_normal"
+    },
     {
       "name": "Leaf_1",
       "points": [[0.0, 0.0, 0.0], [0.12, 0.0, 0.0], [0.0, 0.08, 0.0]],
@@ -14,6 +36,17 @@
       "reflectance": 0.55,
       "translucency": 0.45,
       "double_sided": true
+    },
+    {
+      "name": "Mapped_0",
+      "points": [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]],
+      "indices": [0, 1, 2],
+      "uvs": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+      "display_color": [0.6, 0.2, 0.2],
+      "roughness": 0.4,
+      "reflectance": 0.5,
+      "color_map": "Mapped_color",
+      "normal_map": "Mapped_normal"
     },
     {
       "name": "ShootSkin_0",

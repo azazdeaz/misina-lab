@@ -44,14 +44,15 @@ pub fn grown<G: Generator>(params: G::Params) -> App {
 /// Deliberately `MinimalPlugins` rather than `DefaultPlugins`: `DefaultPlugins`
 /// pulls in `LogPlugin`, which installs a *global* `tracing` subscriber, so a
 /// second app in one process — a Python host calling twice, or two tests —
-/// would panic. `AssetPlugin` on top of it because meshes and materials are
-/// assets and the plugins that normally register them are the render ones,
+/// would panic. `AssetPlugin` on top of it because meshes, materials and
+/// images are assets and the plugins that normally register them are the render ones,
 /// which nothing here needs.
 pub fn scene_app<G: Generator>() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
+        .init_asset::<Image>()
         .add_plugins(crate::scene::plugin::<G>);
     app
 }

@@ -37,6 +37,10 @@
 //! - A part with [`along`](PartEntry::along) is a rod's skin, drawn under a
 //!   prim carrying a [`Skin`]: the builder binds it to a skeleton there with
 //!   a joint per segment, which a consumer poses from the rod's bodies.
+//! - A part with a [`color_map`](PartEntry::color_map) or a
+//!   [`normal_map`](PartEntry::normal_map) reads an [`ImageEntry`] through its
+//!   [`uvs`](PartEntry::uvs), whose (0, 0) is the image's top-left corner.
+//!   The builder writes each image to a file beside the stage; see `build.py`.
 
 // The document is the contract with every consumer of the JSON, so each field
 // says what it holds.
@@ -49,7 +53,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when the shape of this document changes incompatibly. The builder
 /// refuses anything it does not recognise, so a stale cached scene fails
 /// loudly instead of composing into something subtly wrong.
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 
 /// One generated scene, ready to be turned into a USD stage.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -68,10 +72,29 @@ pub struct SceneDoc {
     /// so a generator's attributes cannot collide with a schema's or with
     /// another generator's.
     pub namespace: String,
+    /// The images the parts' materials read, each once, in the order the
+    /// parts first name them. Absent from a scene with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageEntry>,
     /// The mesh library, sorted by name. Becomes `/Scene/parts`.
     pub parts: Vec<PartEntry>,
     /// The scene root, which becomes the stage's default prim.
     pub root: Node,
+}
+
+/// An image a part's material reads through the part's
+/// [`uvs`](PartEntry::uvs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ImageEntry {
+    /// Unique within the document, and the name a [`PartEntry::color_map`] or
+    /// a [`PartEntry::normal_map`] uses. `<part>_color` or `<part>_normal`,
+    /// after the first part that reads it.
+    pub name: String,
+    /// A PNG file, 8 bits a channel, RGB, as base64.
+    pub png: String,
+    /// Whether the image repeats along u and along v. Where it does not, its
+    /// edge texels extend.
+    pub repeat: [bool; 2],
 }
 
 /// One entry of the mesh library: the geometry of a single representative,
@@ -90,8 +113,10 @@ pub struct PartEntry {
     /// builder leaves `normals` unauthored and a renderer computes its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normals: Option<Vec<[f32; 3]>>,
-    /// Per-point texture coordinates, authored as the `st` primvar. Absent
-    /// when the mesh carries none.
+    /// Per-point texture coordinates: (0, 0) is the top-left corner of an
+    /// image read through them and v runs down it. USD's `t` runs up, so the
+    /// builder authors the `st` primvar as `(u, 1 - v)`. Absent when the mesh
+    /// carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uvs: Option<Vec<[f32; 2]>>,
     /// Linear RGB. Authored both as a constant-interpolation `displayColor`
@@ -104,6 +129,18 @@ pub struct PartEntry {
     /// `display_color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<[f32; 3]>>,
+    /// The [`ImageEntry`] the surface's colour is read from, in sRGB: the
+    /// bound material's diffuse colour in place of `display_color` and of
+    /// `colors`, which stay what a consumer that reads no image shows. A
+    /// part with one has `uvs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_map: Option<String>,
+    /// The [`ImageEntry`] the surface's relief is read from: tangent-space
+    /// normals in the OpenGL convention, red the component along u, green
+    /// the one toward the image's top and blue the one out of the surface,
+    /// each from -1 to 1 over a channel's range. A part with one has `uvs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<String>,
     /// Microfacet roughness. 0 is a mirror, 1 is chalk.
     pub roughness: f32,
     /// Specular intensity, on a linear 0..1 scale where 0.5 is the 4% every
@@ -428,6 +465,7 @@ mod tests {
             up_axis: "Z".into(),
             meters_per_unit: 1.0,
             namespace: "boxlab".into(),
+            images: Vec::new(),
             parts: vec![PartEntry {
                 name: "Leaf_2".into(),
                 points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -436,6 +474,8 @@ mod tests {
                 uvs: None,
                 display_color: [0.2, 0.5, 0.1],
                 colors: None,
+                color_map: None,
+                normal_map: None,
                 roughness: 0.5,
                 reflectance: 0.55,
                 translucency: 0.45,
@@ -480,6 +520,8 @@ mod tests {
         assert_eq!(json.matches("\"normals\"").count(), 1, "got:\n{json}");
         assert!(!json.contains("\"uvs\""), "got:\n{json}");
         assert!(!json.contains("\"colors\""), "got:\n{json}");
+        assert!(!json.contains("\"images\""), "got:\n{json}");
+        assert!(!json.contains("_map\""), "got:\n{json}");
         assert!(!json.contains("\"collision\""), "got:\n{json}");
         assert_eq!(json.matches("\"collider\"").count(), 1, "got:\n{json}");
         assert_eq!(json.matches("\"cable\"").count(), 1, "got:\n{json}");

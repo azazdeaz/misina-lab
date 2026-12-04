@@ -285,6 +285,8 @@ mod tests {
             double_sided: false,
             collision: None,
             heightfield_resolution: None,
+            color_map: None,
+            normal_map: None,
         }
     }
 

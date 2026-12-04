@@ -112,6 +112,7 @@ mod bench {
             .add_plugins(AssetPlugin::default())
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
             .add_plugins(misina_lab::scene::plugin::<Vineyard>)
             .add_plugins(crate::elements::plugin)
             .add_plugins((misina_lab::perf::plugin, super::plugin));

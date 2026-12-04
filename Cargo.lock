@@ -4089,12 +4089,14 @@ name = "misina-lab"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bevy",
  "bevy_panorbit_camera",
  "curvo",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "nalgebra 0.35.0",
+ "png",
  "pyo3",
  "serde",
  "serde_json",

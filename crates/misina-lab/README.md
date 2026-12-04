@@ -147,7 +147,7 @@ modules fit. The pages are also on the
 | --- | --- |
 | [generators.md](docs/generators.md) | what a generator declares, and everything the framework builds from it |
 | [elements.md](docs/elements.md) | how a scene is built: layers, configs, the mesh library, and the rules a layer follows |
-| [mesh-builders.md](docs/mesh-builders.md) | what an element builds a mesh with: tubes, outlines and folds, bending under load, packing, and colour |
+| [mesh-builders.md](docs/mesh-builders.md) | what an element builds a mesh with: tubes, outlines and folds, bending under load, packing, images, and colour |
 | [mesh-variations.md](docs/mesh-variations.md) | how thousands of parts share a budget of meshes, and how to write the metric that decides which parts share one |
 | [randomness.md](docs/randomness.md) | one seed, many streams: how a scene stays reproducible while every part varies |
 

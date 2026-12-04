@@ -27,6 +27,9 @@ curvo = { workspace = true }
 nalgebra = { workspace = true }
 spade = { workspace = true }
 bevy_panorbit_camera = "0.36.0"
+# A part's images cross into Python as PNG files in the export document.
+png = "0.18"
+base64 = "0.23"
 
 [features]
 # The Python side of the `generator!` macro and the glue under it

@@ -126,7 +126,10 @@ extension's file and of the USD builder's (`misina_lab.usd.build`), and the
 OpenUSD version. So a rebuilt extension gets new files. The rest of the
 cfg, such as `rigid_props` or `scale`, is applied to the prim after
 spawning and does not change the USD, so it is not part of the key.
-Nothing deletes an old file; clear the directory by hand.
+Nothing deletes an old file; clear the directory by hand. The images of a
+scene whose parts have them ([export.md](export.md#images-on-a-part)) lie
+in a `textures` folder in the same directory, which every scene there
+shares.
 
 Several processes can share a cache directory, such as the ranks of a
 distributed training run. They use a lock file, so only one of them builds

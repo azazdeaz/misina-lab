@@ -12,7 +12,9 @@ builder stops doing it -- see `misina_lab/usd/build.py`'s module docstring.
 
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
 import json
 import math
 import pathlib
@@ -26,11 +28,15 @@ from misina_lab.usd.build import (
     ALONG,
     ANIMATION,
     CABLE_MATERIAL,
+    COLOR_TEXTURE,
     MATERIAL,
     MDL_OPAQUE,
     MDL_TRANSLUCENT,
+    NORMAL_TEXTURE,
     SHADER,
     SKELETON,
+    ST_READER,
+    TEXTURES,
     skin_weights,
 )
 
@@ -266,6 +272,145 @@ def test_a_part_coloured_per_point_shades_from_its_display_color(doc: dict, tmp_
     reader = shader.GetInput("diffuseColor").GetConnectedSources()[0][0].source
     assert UsdShade.Shader(reader.GetPrim()).GetIdAttr().Get() == "UsdPrimvarReader_float3"
     assert reader.GetInput("varname").Get() == "displayColor"
+
+
+def image_file(doc: dict, index: int) -> str:
+    """What the document's `index`th image is written as: its content's name."""
+    return f"{hashlib.sha256(base64.b64decode(doc['images'][index]['png'])).hexdigest()[:16]}.png"
+
+
+def preview_surface(stage: Usd.Stage, name: str) -> UsdShade.Shader:
+    """The universal surface bound to a part's mesh."""
+    bound = UsdShade.MaterialBindingAPI(part_mesh(stage, name).GetPrim()).GetDirectBinding()
+    return bound.GetMaterial().ComputeSurfaceSource()[0]
+
+
+def test_images_are_written_once_beside_the_stage_named_by_their_content(
+    doc: dict, stage: Usd.Stage, tmp_path: pathlib.Path
+):
+    """A path names one image for good: a stage is renamed once written, the
+    scenes of one cache folder share the folder, and Kit keeps the pixels of a
+    path it has loaded. Three maps name two images, so two files, and a second
+    scene in the folder writes neither again."""
+    folder = tmp_path / TEXTURES
+    files = {
+        image_file(doc, i): base64.b64decode(image["png"]) for i, image in enumerate(doc["images"])
+    }
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == files
+
+    written = {p.name: p.stat().st_ino for p in folder.iterdir()}
+    build_stage(doc, str(tmp_path / "again.usda"))
+    assert {p.name: p.stat().st_ino for p in folder.iterdir()} == written
+
+
+@pytest.mark.parametrize(
+    ("surface_input", "texture", "image", "inputs"),
+    [
+        # sRGB, and the display colour where the file cannot be read.
+        (
+            "diffuseColor",
+            COLOR_TEXTURE,
+            0,
+            {
+                "sourceColorSpace": "sRGB",
+                "wrapS": "repeat",
+                "wrapT": "clamp",
+                "fallback": (0.6, 0.2, 0.2, 1.0),
+            },
+        ),
+        # Raw, scaled from a texel's [0, 1] onto a normal's [-1, 1], and the
+        # surface's own normal where the file cannot be read, which Kit takes
+        # an unscaled (0, 0, 1) for.
+        (
+            "normal",
+            NORMAL_TEXTURE,
+            1,
+            {
+                "sourceColorSpace": "raw",
+                "wrapS": "clamp",
+                "wrapT": "repeat",
+                "scale": (2.0, 2.0, 2.0, 1.0),
+                "bias": (-1.0, -1.0, -1.0, 0.0),
+                "fallback": (0.0, 0.0, 1.0, 1.0),
+            },
+        ),
+    ],
+    ids=["color", "normal"],
+)
+def test_a_part_with_maps_reads_them_through_its_preview_surface(
+    doc: dict,
+    stage: Usd.Stage,
+    tmp_path: pathlib.Path,
+    surface_input: str,
+    texture: str,
+    image: int,
+    inputs: dict,
+):
+    """Each map is a texture wrapping as its image's `repeat` says, reading
+    `st` through the one reader both share, and naming its file relative to
+    the stage."""
+    surface = preview_surface(stage, "Mapped_0")
+    material = surface.GetPath().GetParentPath()
+    assert surface.GetIdAttr().Get() == "UsdPreviewSurface"
+    (source,) = surface.GetInput(surface_input).GetConnectedSources()[0]
+    assert (source.source.GetPath(), source.sourceName) == (material.AppendChild(texture), "rgb")
+    shader = UsdShade.Shader(source.source.GetPrim())
+    assert shader.GetIdAttr().Get() == "UsdUVTexture"
+    for name, value in inputs.items():
+        got = shader.GetInput(name).Get()
+        assert (tuple(got) if isinstance(value, tuple) else got) == pytest.approx(value), name
+
+    file = shader.GetInput("file").Get()
+    assert file.path == f"./{TEXTURES}/{image_file(doc, image)}"
+    assert pathlib.Path(file.resolvedPath) == tmp_path / TEXTURES / image_file(doc, image)
+
+    reader = shader.GetInput("st").GetConnectedSources()[0][0].source
+    assert reader.GetPath() == material.AppendChild(ST_READER)
+    assert UsdShade.Shader(reader.GetPrim()).GetIdAttr().Get() == "UsdPrimvarReader_float2"
+    assert reader.GetInput("varname").Get() == "st"
+
+
+def test_st_is_the_documents_uvs_with_v_flipped(doc: dict, stage: Usd.Stage):
+    """The document's v runs down an image from its top-left corner and USD's
+    t up it, on every part with `uvs`, mapped or not."""
+    for name in ("Leaf_1", "Mapped_0"):
+        uvs = next(p["uvs"] for p in doc["parts"] if p["name"] == name)
+        st = UsdGeom.PrimvarsAPI(part_mesh(stage, name)).GetPrimvar("st").Get()
+        assert [tuple(c) for c in st] == [(u, 1.0 - v) for u, v in uvs], name
+
+
+def test_a_part_with_only_a_normal_map_keeps_its_constant_colour(stage: Usd.Stage):
+    """With neither `colors` nor a colour map, the display colour is the only
+    diffuse colour there is."""
+    surface = preview_surface(stage, "Bumped_0")
+    diffuse = surface.GetInput("diffuseColor")
+    assert not diffuse.HasConnectedSource()
+    assert tuple(diffuse.Get()) == pytest.approx((0.3, 0.3, 0.3))
+    assert surface.GetInput("normal").HasConnectedSource()
+
+
+def test_a_colour_map_takes_the_place_of_colours_per_point(doc: dict, tmp_path: pathlib.Path):
+    """A part with both shades from its map, and keeps its `displayColor` per
+    point for a consumer that reads no image."""
+    both = copy.deepcopy(doc)
+    colors = [[0.6, 0.2, 0.2], [0.3, 0.1, 0.1], [0.1, 0.1, 0.1]]
+    next(p for p in both["parts"] if p["name"] == "Mapped_0")["colors"] = colors
+    stage = build_stage(both, str(tmp_path / "both.usda"))
+
+    (source,) = preview_surface(stage, "Mapped_0").GetInput("diffuseColor").GetConnectedSources()[0]
+    assert source.source.GetPath().name == COLOR_TEXTURE
+    primvar = part_mesh(stage, "Mapped_0").GetDisplayColorPrimvar()
+    assert primvar.GetInterpolation() == UsdGeom.Tokens.vertex
+
+
+def test_a_map_naming_an_image_the_document_lacks_is_refused(doc: dict, tmp_path: pathlib.Path):
+    """A hand-edited document fails loudly rather than drawing untextured, and
+    before anything is written, so the build can be run again at its path."""
+    broken = copy.deepcopy(doc)
+    next(p for p in broken["parts"] if p["name"] == "Bumped_0")["normal_map"] = "Missing"
+    with pytest.raises(ValueError, match="Bumped_0.*'Missing'"):
+        build_stage(broken, str(tmp_path / "broken.usda"))
+    assert not list(tmp_path.iterdir())
 
 
 def test_optional_attributes_are_authored_only_where_the_document_has_them(

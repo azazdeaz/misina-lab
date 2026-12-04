@@ -49,7 +49,33 @@ The element's own code, when it bends the mesh afterwards, can then fold
 it sharply along those edges. A fold across the middle of triangles would
 come out rounded over their width.
 
+## Images on a mesh
+
+Detail finer than a mesh's triangles can be drawn into images instead. The
+framework makes neither the images nor the texture coordinates they are
+read through: the element makes both.
+[export.md](export.md#images-on-a-part) says how a material reads them and
+how they reach the stage.
+
+`MeshData::to_mesh` gives a Bevy `Mesh` with no texture coordinates, so the
+element inserts them as `Mesh::ATTRIBUTE_UV_0`, one (u, v) per point,
+before it registers the mesh with `Library::part`. `Library::paint` then
+gives the part a `scene::Maps`: a colour map, a normal map, or both. Each
+is a `scene::Pixels`, which has a `width`, a `height`, its texels (the
+image's pixels) in `rgb`, row by row from the top, 8 bits a channel, and
+`repeat`, whether it tiles along u and along v. A colour map's texels are
+sRGB, as an image file stores them. A normal map's are directions: red
+along u, green toward the image's top and blue out of the surface, each
+from -1 to 1 over 0 to 255, so a flat texel is (128, 128, 255).
+
+Each point of a mesh has one (u, v), so one place in an image. A cylinder
+wrapped in an image needs u = 0 on one side of the line where the image's
+two edges meet and u = 1 on the other. So the element doubles every point
+along that line: the two copies sit in the same place, one with u = 0 and
+the other with u = 1.
+
 ## Where it lives
 
 - [`src/geometry/`](../src/geometry/): the geometry kernels, one module each
 - [`src/palette.rs`](../src/palette.rs): colour, `Response`, `tissue`
+- [`src/scene/maps.rs`](../src/scene/maps.rs): `Maps` and `Pixels`, the images a part is given

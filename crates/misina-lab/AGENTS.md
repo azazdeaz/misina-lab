@@ -27,7 +27,7 @@ package, is in the root `AGENTS.md`.
 | [src/ui.rs](src/ui.rs) | the parameter panel, built by walking the params structs |
 | [src/viewer.rs](src/viewer.rs) | the interactive Bevy app |
 | [src/generate.rs](src/generate.rs) | one headless build cycle, for Python and for tests |
-| [src/scene/](src/scene/) | the scene graph's export directives; `export.rs`, the walk that fills the document; `doc.rs`, the JSON contract with Python |
+| [src/scene/](src/scene/) | the scene graph's export directives; `export.rs`, the walk that fills the document; `maps.rs`, the images a part's material reads; `doc.rs`, the JSON contract with Python |
 | [src/codegen.rs](src/codegen.rs) | generates the Python stub, the Isaac Lab cfg classes and the parameters page |
 | [src/snippet.rs](src/snippet.rs) | the viewer's **Copy Isaac Lab cfg** output |
 | [src/python.rs](src/python.rs) | the PyO3 glue under the macro, behind the `python` feature |
