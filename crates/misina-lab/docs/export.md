@@ -127,10 +127,54 @@ document carries a `format` number, and the builder refuses one that is
 not its own `FORMAT`. So a document saved by an older version of the
 framework, such as a cached scene, fails with an error.
 
+### Images on a part
+
+A part has one colour, or a colour per point of its mesh. For detail finer
+than the mesh, an element gives the part images with
+`scene::Library::paint`: a **colour map**, an image of the surface's
+colour, and a **normal map**, an image that tells a renderer which way the
+surface faces at each point. With a normal map the light falls as if the
+surface had bumps and hollows that the mesh does not have. A pixel of such
+an image is a **texel**.
+
+A material reads an image through the mesh's **texture coordinates**, a
+pair (u, v) at each point that says which place in the image the point
+shows. (0, 0) is the image's top-left corner and (1, 1) its bottom-right:
+u runs from its left edge to its right, and v from its top edge to its
+bottom. Past an edge, an image that repeats along that axis starts again
+from the other side, like tiles, and one that does not carries its edge
+texels on outward. The mesh carries the coordinates as Bevy's
+[`Mesh::ATTRIBUTE_UV_0`](https://docs.rs/bevy/latest/bevy/mesh/struct.Mesh.html#associatedconstant.ATTRIBUTE_UV_0). [mesh-builders.md](mesh-builders.md#images-on-a-mesh)
+says how an element gives a mesh its coordinates and a part its images.
+
+The viewer draws a painted part with its images. The document carries each
+image once, in its `images`, as a PNG file written out in base64, and the
+part names the ones it reads as `color_map` and `normal_map`. Its texture
+coordinates are its `uvs`. The colour map replaces the part's
+colour in its material. The part still records that colour, for a consumer
+that reads no images. A colour map also replaces a mesh's colours per
+point, which painting removes: the viewer would multiply the two, and the
+stage has no way to. The export fails on a painted part whose mesh has no
+texture coordinates.
+
+When the stage is built ([The builder](#the-builder)), the images are
+written to a folder named `textures` beside it, each named by a hash of
+its bytes, and the stage refers to them by relative path. So a stage and
+its `textures` folder move together, and stages built into one folder
+share the files of the images they have in common. USD calls its texture
+coordinates `st` and counts t up from the bottom of an image, so the
+builder writes each `uvs` pair (u, v) as the `st` pair (u, 1 - v). A
+painted part is shaded with a
+[`UsdPreviewSurface`](https://openusd.org/release/spec_usdpreviewsurface.html), the plain material
+every USD renderer reads, which has no translucency: a translucent part
+given images draws opaque.
+
 ## The builder
 
 `misina_lab.usd.build_usd(doc, path)`, in the framework's Python package,
 writes the document as a stage at `path`. The path must not exist yet.
+When the document has images, it also writes them to a `textures` folder
+beside the stage ([Images on a part](#images-on-a-part)).
 `.usd` or `.usdc` gives a binary file, `.usda` a text file. The params
 aggregate in a generator's Python module has a method `write_usd(path)`,
 which builds the scene and passes the document to `build_usd`
@@ -234,6 +278,7 @@ Coordinates are world space. `Ground` finds the ground by its
 - [`src/scene/doc.rs`](../src/scene/doc.rs): `SceneDoc`, `FORMAT`, `TRIANGLE_MESH`, and the conventions the builder relies on
 - [`src/scene/export.rs`](../src/scene/export.rs): the export, `scene_doc`
 - [`src/scene/mod.rs`](../src/scene/mod.rs): `UsdRoot`, `PrimRoot`, `UsdType`, `UsdReference`, `UsdAttributes`, `Library`, `capsule`, `capsule_between`, `z_up_to_y_up`
+- [`src/scene/maps.rs`](../src/scene/maps.rs): `Maps` and `Pixels`, the images `Library::paint` gives a part
 - [`src/colliders.rs`](../src/colliders.rs): the viewer's collider overlay
 - [`misina_lab/usd/build.py`](../../../python/misina-lab/misina_lab/usd/build.py): `build_usd`, and every USD rule with its reason
 - [`misina_lab/usd/ground.py`](../../../python/misina-lab/misina_lab/usd/ground.py): `Ground`

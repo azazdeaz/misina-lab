@@ -50,6 +50,9 @@
 
 pub mod doc;
 pub mod export;
+mod maps;
+
+pub use maps::{Maps, Pixels};
 
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
@@ -494,7 +497,9 @@ pub struct Part {
     pub mesh: Handle<Mesh>,
     /// Linear RGB. The one channel both consumers read: Bevy draws it, and
     /// USD carries it as `displayColor`, so the viewer and the export agree
-    /// on colour by construction.
+    /// on colour by construction. A part with a colour map is drawn with
+    /// the map by both, and this is what a consumer that reads no image
+    /// shows.
     pub color: [f32; 3],
     /// Microfacet roughness. 0 is a mirror, 1 is chalk.
     pub roughness: f32,
@@ -516,18 +521,31 @@ pub struct Part {
     /// The grid spacing this mesh is a height field at. See
     /// [`Library::heightfield`].
     pub heightfield_resolution: Option<f32>,
+    /// The image the surface's colour is read from, in place of `color`.
+    /// See [`Library::paint`].
+    pub color_map: Option<Handle<Image>>,
+    /// The image the surface's relief is read from, as tangent-space
+    /// normals. See [`Library::paint`].
+    pub normal_map: Option<Handle<Image>>,
 }
 
 impl Part {
     /// The viewer's material for this part.
     ///
-    /// Untextured, because the colour is the whole material: nothing here is
-    /// metallic, and a texture-free surface is distinguished only by how it
-    /// responds to light.
+    /// Nothing here is metallic, so a surface is its colour, which is one
+    /// colour unless the part has a colour map, and how it responds to
+    /// light.
     pub fn material(&self) -> StandardMaterial {
-        let [red, green, blue] = self.color;
+        // Bevy multiplies the map by the base colour, and the map is the
+        // whole colour.
+        let [red, green, blue] = match self.color_map {
+            Some(_) => [1.0; 3],
+            None => self.color,
+        };
         let mut material = StandardMaterial {
             base_color: Color::linear_rgb(red, green, blue),
+            base_color_texture: self.color_map.clone(),
+            normal_map_texture: self.normal_map.clone(),
             perceptual_roughness: self.roughness,
             reflectance: self.reflectance,
             // A second, flipped diffuse lobe: what light this surface passes
@@ -620,6 +638,7 @@ pub struct Library<'w> {
     prototypes: ResMut<'w, Prototypes>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
 }
 
 impl Library<'_> {
@@ -641,11 +660,57 @@ impl Library<'_> {
             double_sided: surface.double_sided,
             collision: None,
             heightfield_resolution: None,
+            color_map: None,
+            normal_map: None,
         };
         Geometry {
             mesh: Mesh3d(part.mesh.clone()),
             material: MeshMaterial3d(self.materials.add(part.material())),
             reference: UsdReference(self.prototypes.insert(prefix, index, part)),
+        }
+    }
+
+    /// Gives a registered part the images in `maps`, which its material reads
+    /// through its mesh's texture coordinates: `Mesh::ATTRIBUTE_UV_0`, one
+    /// (u, v) per point, which the mesh has to carry. A normal map is read in
+    /// the frame of the mesh's tangents, which this adds, logging a warning
+    /// where it cannot. A second call replaces both images, and a part this
+    /// library did not register is left alone.
+    ///
+    /// A colour map is the part's whole colour, so a mesh coloured per point
+    /// loses those colours for good, with a warning, and a later call
+    /// without a colour map leaves the part one colour. Bevy would draw the
+    /// two multiplied, and the export, which has nothing to multiply them
+    /// with, the map alone.
+    ///
+    /// # Panics
+    ///
+    /// If an image in `maps` has no texels, or not `width * height` of them.
+    pub fn paint(&mut self, part: &Geometry, maps: Maps) {
+        let Some(entry) = self.prototypes.get_mut(&part.reference.0) else {
+            return;
+        };
+        entry.color_map = (maps.color).map(|pixels| self.images.add(maps::image(&pixels, true)));
+        entry.normal_map = (maps.normal).map(|pixels| self.images.add(maps::image(&pixels, false)));
+        if let Some(mut mesh) = self.meshes.get_mut(&entry.mesh) {
+            if entry.color_map.is_some() && mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR).is_some() {
+                warn!(
+                    "part `{}` drops its colours per point for its colour map",
+                    part.reference.0
+                );
+            }
+            // A normal map is read in the frame of the mesh's tangents.
+            if entry.normal_map.is_some()
+                && let Err(error) = mesh.generate_tangents()
+            {
+                warn!(
+                    "part `{}` cannot draw its normal map: {error}",
+                    part.reference.0
+                );
+            }
+        }
+        if let Some(mut material) = self.materials.get_mut(&part.material.0) {
+            *material = entry.material();
         }
     }
 
@@ -745,7 +810,64 @@ mod tests {
             double_sided: false,
             collision: None,
             heightfield_resolution: None,
+            color_map: None,
+            normal_map: None,
         }
+    }
+
+    /// A painted part draws its maps: the colour map as its whole colour,
+    /// in place of the colours per point its mesh had, and the normal map
+    /// in the frame of the tangents its mesh is given.
+    #[test]
+    fn a_painted_part_draws_its_maps() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = crate::generate::scene_app::<Boxes>();
+        let paint = |mut library: Library| {
+            let surface = Surface {
+                color: [0.5, 0.1, 0.1],
+                roughness: 0.8,
+                reflectance: 0.5,
+                translucency: 0.0,
+                thickness: 0.0,
+                double_sided: false,
+            };
+            let mesh = Mesh::from(Rectangle::new(1.0, 1.0))
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0, 0.0, 0.0, 1.0]; 4]);
+            let part = library.part("Box", 0, mesh, surface);
+            let pixels = Pixels {
+                width: 1,
+                height: 1,
+                rgb: vec![[128, 128, 255]],
+                repeat: [false; 2],
+            };
+            let maps = Maps {
+                color: Some(pixels.clone()),
+                normal: Some(pixels),
+            };
+            library.paint(&part, maps);
+            part
+        };
+        let part = app.world_mut().run_system_once(paint).unwrap();
+
+        let world = app.world();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let material = materials.get(&part.material.0).unwrap();
+        assert!(material.base_color_texture.is_some());
+        assert!(material.normal_map_texture.is_some());
+        assert_eq!(material.base_color, Color::linear_rgb(1.0, 1.0, 1.0));
+        let mesh = world.resource::<Assets<Mesh>>().get(&part.mesh.0).unwrap();
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+        let entry = world
+            .resource::<Prototypes>()
+            .get(&part.reference.0)
+            .unwrap();
+        assert_eq!(
+            entry.color,
+            [0.5, 0.1, 0.1],
+            "what reads no image shows this"
+        );
     }
 
     #[test]

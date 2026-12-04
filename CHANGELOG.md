@@ -20,10 +20,27 @@ Two kinds of change break a project that worked on the release before:
 
 ## [Unreleased]
 
+Scene document format 13.
+
 ### Added
 
 - **misina-lab**: the Python package's page on PyPI has a description and
   links to the docs site, the repository and the changelog.
+- **misina-lab**: a part can be given images. `Library::paint` takes a
+  colour map and a normal map (`scene::Maps`, each a `scene::Pixels`), which
+  the part's material reads through its mesh's texture coordinates. The
+  viewer draws them, the scene document carries each as a PNG, and the
+  builder writes them to a `textures` folder beside the stage and shades the
+  part with a `UsdPreviewSurface` that reads them.
+
+### Changed
+
+- **misina-lab**: scene document format 13. A document may carry `images`,
+  and a part a `color_map` and a `normal_map` naming them. A part's `uvs`
+  have (0, 0) at an image's top-left corner, and the builder writes the
+  `st` primvar as `(u, 1 - v)`; no generator wrote `uvs` before.
+- **misina-lab**: `scene::Library` reads `Assets<Image>`, so a headless app
+  built without `testing::scene_app` has to add `.init_asset::<Image>()`.
 
 ## [0.1.0] - 2026-11-18
 
